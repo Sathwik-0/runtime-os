@@ -1,0 +1,18 @@
+{
+  "name": "@runtime-os/sdk",
+  "version": "1.0.0",
+  "description": "TypeScript SDK for RuntimeOS",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "jest"
+  },
+  "keywords": ["runtime-os", "ai", "orchestration"],
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "@types/node": "^20.0.0"
+  }
+}

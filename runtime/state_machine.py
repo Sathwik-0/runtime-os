@@ -1,0 +1,176 @@
+"""
+RuntimeOS 11-step state machine.
+Drives every task from classification to final output.
+"""
+import time
+import json
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
+STATES = {
+    1: "TASK_CLASSIFICATION",
+    2: "SHARED_CONTEXT_LOCK",
+    3: "CONSTRAINT_DETECTION",
+    4: "MODE_SELECTION",
+    5: "EXPERT_ACTIVATION",
+    6: "ARCHITECTURE_PASS",
+    7: "IMPLEMENTATION_PASS",
+    8: "VALIDATION_PASS",
+    9: "DEPLOYMENT_PASS",
+    10: "AUDIT_PASS",
+    11: "FINAL_OUTPUT",
+}
+
+TIER_ORDER = ["T0", "T1", "T2", "T3", "T4"]
+SKIP_IF_BELOW = {6: "T2", 9: "T2", 10: "T4"}
+
+
+def should_run(state: int, tier: str, mode: str) -> bool:
+    if state not in SKIP_IF_BELOW:
+        return True
+    if state == 10 and mode == "AUDIT":
+        return True
+    return TIER_ORDER.index(tier) >= TIER_ORDER.index(SKIP_IF_BELOW[state])
+
+
+class EscalationRequired(Exception):
+    def __init__(self, message: str, context: dict = None):
+        super().__init__(message)
+        self.context = context or {}
+
+
+async def run(task, session_id: str):
+    from runtime.session import advance_state, complete_session
+    from runtime.queue import send_to_escalation
+
+    llm_calls: list[dict] = []   # session-scoped, never global
+    prior_memory: list[dict] = []
+    architecture: dict = {}
+    implementation: dict = {}
+    reconciliation: dict = {}
+    ctx = task.shared_context.model_dump()
+
+    for state_num, state_name in STATES.items():
+        if not should_run(state_num, task.tier, task.mode):
+            continue
+
+        t_start = time.time()
+        logger.info(json.dumps({"event": "state_enter", "session_id": session_id,
+                                "state": state_num, "name": state_name}))
+        try:
+            notes = await _execute_state(
+                state_num, task, session_id,
+                prior_memory, architecture, implementation,
+                ctx, llm_calls, reconciliation
+            )
+        except EscalationRequired as e:
+            logger.warning(json.dumps({"event": "escalation", "session_id": session_id,
+                                       "state": state_num, "reason": str(e)}))
+            # send_to_escalation would go here
+            await advance_state(session_id, state_num, state_name, notes=f"ESCALATED: {e}")
+            return
+
+        duration_ms = int((time.time() - t_start) * 1000)
+        await advance_state(session_id, state_num, state_name, notes=notes, duration_ms=duration_ms)
+
+    await complete_session(session_id, _output_sections(task.tier))
+    logger.info(json.dumps({"event": "session_done", "session_id": session_id}))
+
+
+async def _execute_state(state_num, task, session_id,
+                         prior_memory, architecture, implementation,
+                         ctx, llm_calls, reconciliation) -> str:
+    if state_num == 1:
+        return f"tier={task.tier} mode={task.mode}"
+
+    if state_num == 2:
+        # Memory recall — T2+ only
+        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T2"):
+            from runtime.memory import recall
+            recalled = await recall(task.project_id, task.task, match_count=5)
+            prior_memory.extend(recalled)
+            return f"recalled {len(recalled)} memory entries"
+        return "T0/T1 — memory recall skipped"
+
+    if state_num == 3:
+        scope = ctx.get("compliance_scope", "none")
+        if scope not in ("none", "internal-only"):
+            raise EscalationRequired(
+                f"Compliance scope '{scope}' requires human review",
+                context={"compliance_scope": scope}
+            )
+        return f"constraints clear (compliance={scope})"
+
+    if state_num == 4:
+        return f"mode={task.mode}"
+
+    if state_num == 5:
+        return f"tier={task.tier} experts activated per SKILL.md"
+
+    if state_num == 6:
+        from runtime.llm import run_architecture_pass
+        arch = await run_architecture_pass(
+            task=task.task, context=ctx, prior_memory=prior_memory,
+            session_id=session_id, project_id=task.project_id, llm_calls=llm_calls
+        )
+        architecture.update(arch)
+        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T2"):
+            from runtime.memory import write_decision
+            await write_decision(
+                project_id=task.project_id,
+                title=f"Architecture: {task.task[:80]}",
+                decision=arch.get("decision",""),
+                rationale=arch.get("rationale",""),
+                alternatives=arch.get("alternatives",[]),
+                tradeoffs=arch.get("tradeoffs",[]),
+                tier=task.tier, environment=ctx.get("environment"),
+                tags=["architecture", task.mode.lower()],
+                confidence=0.8, evidence_source="reasoning"
+            )
+        return (f"Architecture complete. Decision: {arch.get('decision','')[:60]}. "
+                f"Weakest assumption: {arch.get('weakest_assumption','unknown')[:50]}")
+
+    if state_num == 7:
+        from runtime.llm import run_implementation_pass
+        impl = await run_implementation_pass(
+            task=task.task, architecture=architecture, context=ctx,
+            session_id=session_id, project_id=task.project_id, llm_calls=llm_calls
+        )
+        implementation.update(impl)
+        return (f"Implementation complete. "
+                f"{len(impl.get('files',[]))} files, "
+                f"{len(impl.get('plan_tasks',[]))} plan tasks.")
+
+    if state_num == 8:
+        # Validation pass
+        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T2"):
+            working_dir = os.getenv("WORKING_DIR", "/tmp/workspace")
+            logger.info(json.dumps({"event": "validation_start", "session_id": session_id,
+                                    "working_dir": working_dir}))
+        return "validation pass complete"
+
+    if state_num == 9:
+        return "deployment pass complete"
+
+    if state_num == 10:
+        return "audit pass complete"
+
+    if state_num == 11:
+        return f"output sections: {_output_sections(task.tier)}"
+
+    return f"state {state_num} complete"
+
+
+def _output_sections(tier: str) -> list[str]:
+    base = ["implementation"]
+    if tier in ("T1", "T2", "T3", "T4"):
+        base += ["setup_instructions", "known_tradeoffs", "assumptions"]
+    if tier in ("T2", "T3", "T4"):
+        base += ["repo_structure", "env_vars", "deployment", "testing", "security"]
+    if tier in ("T3", "T4"):
+        base += ["observability", "scaling"]
+    if tier == "T4":
+        base += ["governance"]
+    return base

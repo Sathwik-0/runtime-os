@@ -1,0 +1,32 @@
+# RuntimeOS Runtime Configuration Example
+# Tune these values based on your workload
+
+# Tier cost budgets (USD)
+# 0 = unlimited
+tier_budgets:
+  T0: 0.005
+  T1: 0.02
+  T2: 0.10
+  T3: 0.50
+  T4: 1.00
+
+# Model routing overrides
+model_routing:
+  architecture: claude-sonnet-4-6
+  implementation: claude-sonnet-4-6
+  spec_compliance: claude-haiku-4-5-20251001
+  code_quality: claude-sonnet-4-6
+
+# Tool timeouts (seconds)
+tool_timeouts:
+  ruff: 30
+  mypy: 60
+  pytest: 120
+  trivy: 60
+  tsc: 60
+
+# Memory recall settings
+memory:
+  min_similarity: 0.70
+  match_count: 5
+  contradiction_threshold: 0.97

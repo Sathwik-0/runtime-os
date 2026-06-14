@@ -1,0 +1,17 @@
+{
+  "name": "runtime-os",
+  "version": "10.0.0",
+  "description": "AI-native engineering runtime framework",
+  "workspaces": ["sdk", "cli"],
+  "scripts": {
+    "build": "cd sdk && npm run build",
+    "test": "cd sdk && npm test",
+    "sdk:install": "cd sdk && npm install"
+  },
+  "keywords": ["ai", "runtime", "orchestration", "engineering", "claude"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sathwik-0/runtime-os"
+  }
+}
