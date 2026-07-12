@@ -5,7 +5,7 @@
 **Stop getting inconsistent AI-generated code. Get production-grade output every time.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-10.0.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-11.0.0-blue.svg)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.12+-green.svg)](https://python.org)
 [![Supabase](https://img.shields.io/badge/database-Supabase-3ECF8E.svg)](https://supabase.com)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
