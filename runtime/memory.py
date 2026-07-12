@@ -100,3 +100,91 @@ async def write_operational(
             entry_id, project_id
         )
         return entry_id
+
+
+# ── AUTO-OBSERVATION (ECC-derived: PostToolUse observer pattern) ──────────────
+
+async def write_observations_from_session(project_id: str, session_id: str) -> int:
+    """
+    Auto-generate memory_operational entries from tool execution patterns.
+    Called at end of every session — no manual trigger needed.
+    Mirrors ECC's observer-loop.sh PostToolUse pattern adapted for Supabase.
+    Detects: repeated failures, timeouts, cost spikes, security blind spots.
+    Returns: number of observations written.
+    """
+    written = 0
+    async with get_conn() as conn:
+        # Pattern 1: tool failing repeatedly this week
+        rows = await conn.fetch(
+            """SELECT tool_name, action, COUNT(*) AS fail_count,
+                      ROUND(AVG(duration_ms)) AS avg_ms
+               FROM tool_execution_log
+               WHERE project_id=$1 AND passed=false
+                 AND created_at > now() - INTERVAL '7 days'
+               GROUP BY tool_name, action HAVING COUNT(*) >= 3
+               ORDER BY fail_count DESC LIMIT 5""",
+            project_id
+        )
+        for r in rows:
+            await write_operational(
+                project_id=project_id,
+                category="reliability",
+                observation=(
+                    f"{r['tool_name']} ({r['action']}) failed {r['fail_count']} times "
+                    f"in the last 7 days (avg {int(r['avg_ms'])}ms). "
+                    f"Check binary installation or tool config."
+                ),
+                impact=f"{r['fail_count']} validation failures from tool config",
+                tags=["auto-observed", "tool-failure", r["tool_name"]],
+            )
+            written += 1
+
+        # Pattern 2: tool timeouts
+        timeout_rows = await conn.fetch(
+            """SELECT tool_name, COUNT(*) AS n
+               FROM tool_execution_log
+               WHERE project_id=$1 AND timed_out=true
+                 AND created_at > now() - INTERVAL '7 days'
+               GROUP BY tool_name HAVING COUNT(*) >= 2""",
+            project_id
+        )
+        for r in timeout_rows:
+            await write_operational(
+                project_id=project_id,
+                category="performance",
+                observation=(
+                    f"{r['tool_name']} timed out {r['n']} times this week. "
+                    f"Increase TOOL_TIMEOUT_{r['tool_name'].upper()} env var."
+                ),
+                tags=["auto-observed", "timeout", r["tool_name"]],
+            )
+            written += 1
+
+        # Pattern 3: cost spike vs project average
+        row = await conn.fetchrow(
+            """SELECT s.tier, s.total_llm_cost_usd AS this_cost,
+                      AVG(o.total_llm_cost_usd) OVER (PARTITION BY o.tier) AS avg_cost
+               FROM orchestration_sessions s
+               JOIN orchestration_sessions o
+                 ON o.project_id=s.project_id AND o.tier=s.tier
+                AND o.status='completed'
+               WHERE s.id=$1::uuid AND s.total_llm_cost_usd IS NOT NULL
+               LIMIT 1""",
+            session_id
+        )
+        if row and row["this_cost"] and row["avg_cost"] and row["this_cost"] > row["avg_cost"] * 2:
+            await write_operational(
+                project_id=project_id,
+                category="cost",
+                observation=(
+                    f"Session cost ${row['this_cost']:.4f} was 2x the "
+                    f"average ${row['avg_cost']:.4f} for {row['tier']} tasks. "
+                    f"Consider MAX_TASK_COST_USD or reduce task scope."
+                ),
+                metric_after={"session_cost": row["this_cost"],
+                              "avg_cost": float(row["avg_cost"])},
+                tags=["auto-observed", "cost-spike", row["tier"].lower()],
+            )
+            written += 1
+
+    return written

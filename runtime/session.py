@@ -11,6 +11,36 @@ def _reasoning_depth(tier: str) -> str:
 
 async def create_session(task: TaskPayload) -> uuid.UUID:
     async with get_conn() as conn:
+        # STALE SESSION DETECTION (ECC-derived: ck skill goal-mismatch detection)
+        # Warn if same project already has an active session older than 1 hour.
+        # Prevents silent parallel duplicate sessions from worker restarts.
+        import logging, json as _json
+        _logger = logging.getLogger(__name__)
+        stale = await conn.fetchrow(
+            """SELECT id, task_summary, created_at
+               FROM orchestration_sessions
+               WHERE project_id=$1 AND status='active'
+                 AND created_at < now() - INTERVAL '1 hour'
+               ORDER BY created_at DESC LIMIT 1""",
+            task.project_id
+        )
+        if stale:
+            _logger.warning(_json.dumps({
+                "event": "stale_session_detected",
+                "project_id": task.project_id,
+                "stale_session_id": str(stale["id"]),
+                "stale_task": (stale["task_summary"] or "")[:60],
+                "age": ">1 hour",
+                "action": "marking_abandoned_before_new_session"
+            }))
+            # Mark stale session as abandoned — it's likely a crash or worker restart
+            await conn.execute(
+                """UPDATE orchestration_sessions
+                   SET status='abandoned', updated_at=now()
+                   WHERE id=$1""",
+                stale["id"]
+            )
+
         row = await conn.fetchrow(
             """
             INSERT INTO orchestration_sessions

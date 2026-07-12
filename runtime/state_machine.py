@@ -107,7 +107,50 @@ async def _execute_state(state_num, task, session_id,
         return f"mode={task.mode}"
 
     if state_num == 5:
-        return f"tier={task.tier} experts activated per SKILL.md"
+        # SEARCH-FIRST GATE (ECC-derived) — T3+ tasks referencing specific
+        # libraries/versions/APIs must recall memory before architecture pass.
+        # Prevents hallucinated API shapes and version compatibility errors.
+        research_notes = []
+        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T3"):
+            import re
+            # Detect version-pinned or library-specific references
+            version_patterns = re.findall(
+                r'(?:v\d+\.\d+|\d+\.\d+\.\d+|fastapi|django|sqlalchemy|'
+                r'langchain|openai|anthropic|supabase|redis|celery|kafka|'
+                r'kubernetes|terraform|docker|postgres|mysql|mongodb)',
+                task.task.lower()
+            )
+            if version_patterns:
+                # Force memory recall before architecture — must have context
+                from runtime.memory import recall
+                tech_memory = await recall(
+                    task.project_id,
+                    f"architecture decisions {' '.join(set(version_patterns[:3]))}",
+                    match_count=3,
+                    min_similarity=0.65
+                )
+                prior_memory.extend([m for m in tech_memory if m not in prior_memory])
+                if tech_memory:
+                    research_notes.append(
+                        f"Search-first: recalled {len(tech_memory)} prior decisions "
+                        f"for {', '.join(set(version_patterns[:3]))}"
+                    )
+                else:
+                    research_notes.append(
+                        f"Search-first: no prior memory for "
+                        f"{', '.join(set(version_patterns[:3]))} — architecture pass "
+                        f"must be explicit about version assumptions"
+                    )
+                    # Inject search-first constraint into context
+                    ctx["search_first_constraint"] = (
+                        f"No prior memory found for: {', '.join(set(version_patterns[:3]))}. "
+                        f"State all version/API assumptions explicitly in architecture pass. "
+                        f"Do not assume API shapes — look them up or state uncertainty."
+                    )
+        note = f"tier={task.tier} experts activated"
+        if research_notes:
+            note += " | " + " | ".join(research_notes)
+        return note
 
     if state_num == 6:
         from runtime.llm import run_architecture_pass
@@ -129,6 +172,17 @@ async def _execute_state(state_num, task, session_id,
                 tags=["architecture", task.mode.lower()],
                 confidence=0.8, evidence_source="reasoning"
             )
+        # CHECKPOINT — ECC PreCompact equivalent
+        # Write architecture to memory_operational so it survives crashes/timeouts
+        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T2"):
+            from runtime.memory import write_operational
+            await write_operational(
+                project_id=task.project_id,
+                category="other",
+                observation=f"CHECKPOINT:state6:{session_id}",
+                impact=json.dumps(arch)[:2000],
+                tags=["checkpoint", "architecture", session_id[:8]],
+            )
         return (f"Architecture complete. Decision: {arch.get('decision','')[:60]}. "
                 f"Weakest assumption: {arch.get('weakest_assumption','unknown')[:50]}")
 
@@ -139,6 +193,17 @@ async def _execute_state(state_num, task, session_id,
             session_id=session_id, project_id=task.project_id, llm_calls=llm_calls
         )
         implementation.update(impl)
+        # CHECKPOINT — write implementation summary so crashes don't lose work
+        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T2"):
+            from runtime.memory import write_operational
+            file_paths = [f.get("path","") for f in impl.get("files",[])]
+            await write_operational(
+                project_id=task.project_id,
+                category="other",
+                observation=f"CHECKPOINT:state7:{session_id}",
+                impact=json.dumps({"files": file_paths, "plan_tasks": len(impl.get("plan_tasks",[]))})[:2000],
+                tags=["checkpoint", "implementation", session_id[:8]],
+            )
         return (f"Implementation complete. "
                 f"{len(impl.get('files',[]))} files, "
                 f"{len(impl.get('plan_tasks',[]))} plan tasks.")

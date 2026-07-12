@@ -124,6 +124,20 @@ async def write_session_memory(
         },
         tags=["session", tier.lower(), mode.lower()]
     )
+    # Auto-observation: ECC-derived PostToolUse observer pattern
+    # Detect repeated failures, cost spikes, timeouts — write automatically
+    try:
+        from runtime.memory import write_observations_from_session
+        obs_count = await write_observations_from_session(project_id, session_id)
+        if obs_count:
+            logger.info(json.dumps({
+                "event": "auto_observations_written",
+                "session_id": session_id,
+                "count": obs_count
+            }))
+    except Exception as e:
+        logger.warning(json.dumps({"event": "auto_observation_error", "error": str(e)}))
+
     logger.info(json.dumps({
         "event": "session_memory_written",
         "session_id": session_id, "project_id": project_id,

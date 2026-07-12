@@ -1,6 +1,6 @@
 ---
 name: ai-engineering-runtime
-version: 10.0.0
+version: 11.0.0
 description: >
   Use when building, architecting, deploying, auditing, or scaling software systems.
   Triggers for: production APIs, SaaS products, AI/LLM systems, distributed infrastructure,
@@ -14,7 +14,7 @@ origin: >
 
 ---
 name: ai-engineering-runtime
-version: 10.0.0
+version: 11.0.0
 description: >
   Use when building, architecting, deploying, auditing, or scaling software systems.
   Triggers for: production APIs, SaaS products, AI/LLM systems, distributed infrastructure,

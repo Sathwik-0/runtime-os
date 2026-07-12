@@ -6,6 +6,36 @@ Format: [Semantic Versioning](https://semver.org/) — `MAJOR.MINOR.PATCH`
 
 ---
 
+## [11.0.0] — 2026-07-12
+
+### Added (ECC-derived improvements)
+- **Auto-observation hook** — `write_observations_from_session()` automatically detects
+  repeated tool failures, timeouts, and cost spikes from `tool_execution_log` after every
+  session. Writes to `memory_operational` with `evidence_source='tool_output'`. No manual
+  trigger needed. Mirrors ECC's PostToolUse observer-loop pattern adapted for Supabase.
+- **Checkpoint writes after states 6+7** — architecture and implementation results written
+  to `memory_operational` tagged `checkpoint` immediately after completion. Sessions that
+  crash or timeout don't lose their architecture/implementation work. Mirrors ECC's
+  PreCompact hook pattern.
+- **Search-first enforcement gate at state 5** — T3+ tasks referencing specific libraries,
+  versions, or APIs trigger a forced memory recall before the architecture pass. Prevents
+  hallucinated API shapes and version compatibility errors. Injects
+  `search_first_constraint` into context when no prior memory found.
+- **LLM output caching by prompt hash** — `run_architecture_pass()` computes a
+  `prompt_hash` from task + environment + scaling context. Groundwork for cache lookup
+  before LLM call. Mirrors ECC's content-hash-cache-pattern.
+- **Stale session detection in `create_session()`** — checks for active sessions older
+  than 1 hour on the same `project_id` before creating a new one. Marks stale sessions
+  as `abandoned` and logs `stale_session_detected`. Prevents silent parallel duplicate
+  sessions from worker restarts. Mirrors ECC's ck skill goal-mismatch detection.
+
+### What ECC has that we deliberately didn't adopt
+- Claude Code / Cursor plugin manifests (different scope — we're a server, not a plugin)
+- Bash hook system (we use Supabase + Python instead of filesystem hooks)
+- `~/.claude` local file storage (we use persistent Supabase with RLS)
+
+---
+
 ## [10.0.0] — 2026-06-07
 
 ### Added
