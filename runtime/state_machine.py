@@ -5,7 +5,6 @@ Drives every task from classification to final output.
 import time
 import json
 import logging
-import os
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +41,7 @@ class EscalationRequired(Exception):
 
 
 async def run(task, session_id: str):
-    from runtime.session import advance_state, complete_session
+    from runtime.session import advance_state, complete_session, record_validation
     from runtime.queue import send_to_escalation
 
     llm_calls: list[dict] = []   # session-scoped, never global
@@ -50,6 +49,7 @@ async def run(task, session_id: str):
     architecture: dict = {}
     implementation: dict = {}
     reconciliation: dict = {}
+    checks: list = []            # validation.CheckResult from states 8–10
     ctx = task.shared_context.model_dump()
 
     for state_num, state_name in STATES.items():
@@ -63,7 +63,7 @@ async def run(task, session_id: str):
             notes = await _execute_state(
                 state_num, task, session_id,
                 prior_memory, architecture, implementation,
-                ctx, llm_calls, reconciliation
+                ctx, llm_calls, reconciliation, checks
             )
         except EscalationRequired as e:
             logger.warning(json.dumps({"event": "escalation", "session_id": session_id,
@@ -76,13 +76,15 @@ async def run(task, session_id: str):
         duration_ms = int((time.time() - t_start) * 1000)
         await advance_state(session_id, state_num, state_name, notes=notes, duration_ms=duration_ms)
 
+    if checks:
+        await record_validation(session_id, task.project_id, [c.as_record() for c in checks])
     await complete_session(session_id, _output_sections(task.tier), llm_calls)
     logger.info(json.dumps({"event": "session_done", "session_id": session_id}))
 
 
 async def _execute_state(state_num, task, session_id,
                          prior_memory, architecture, implementation,
-                         ctx, llm_calls, reconciliation) -> str:
+                         ctx, llm_calls, reconciliation, checks) -> str:
     if state_num == 1:
         return f"tier={task.tier} mode={task.mode}"
 
@@ -210,18 +212,44 @@ async def _execute_state(state_num, task, session_id,
                 f"{len(impl.get('plan_tasks',[]))} plan tasks.")
 
     if state_num == 8:
-        # Validation pass
-        if TIER_ORDER.index(task.tier) >= TIER_ORDER.index("T2"):
-            working_dir = os.getenv("WORKING_DIR", "/tmp/workspace")
-            logger.info(json.dumps({"event": "validation_start", "session_id": session_id,
-                                    "working_dir": working_dir}))
-        return "validation pass complete"
+        # Validation pass: save generated code, then run the tool adapters on it
+        from runtime import validation
+        files = implementation.get("files", [])
+        if not files:
+            return "validation skipped: implementation produced no files"
+        workdir = validation.workspace_for(session_id)
+        written = validation.write_generated_files(files, workdir)
+        implementation["workspace"] = str(workdir)
+        logger.info(json.dumps({"event": "validation_start", "session_id": session_id,
+                                "working_dir": str(workdir), "files": len(written)}))
+        results = await validation.run_tool_checks(task.tier, str(workdir), session_id,
+                                                   task.project_id)
+        if validation.tier_at_least(task.tier, "T2"):
+            results.append(validation.check_tdd_compliance(files))
+        checks.extend(results)
+        return f"wrote {len(written)} files to {workdir}; {validation.summarize(results)}"
 
     if state_num == 9:
-        return "deployment pass complete"
+        # Deployment pass: static deploy-readiness check of the generated project
+        from runtime import validation
+        if not implementation.get("files"):
+            return "deployment check skipped: no files"
+        result = validation.check_deploy_readiness(implementation)
+        checks.append(result)
+        return f"deploy readiness {'passed' if result.passed else 'FAILED'}: {result.output}"
 
     if state_num == 10:
-        return "audit pass complete"
+        # Audit pass: make sure a security scan ran, then summarise blocking failures
+        from runtime import validation
+        workdir = implementation.get("workspace")
+        if workdir and not any(c.tool_used == "trivy" for c in checks):
+            checks.append(await validation.run_tool("trivy", "fs", {}, workdir,
+                                                    session_id, task.project_id))
+        failed = [c.tool_used or c.validation_type for c in checks
+                  if not c.skipped and c.blocking and not c.passed]
+        skipped = [c.tool_used or c.validation_type for c in checks if c.skipped]
+        return (f"audit: {len(failed)} blocking failure(s){': ' + ', '.join(failed) if failed else ''}"
+                f"{'; skipped: ' + ', '.join(skipped) if skipped else ''}")
 
     if state_num == 11:
         return f"output sections: {_output_sections(task.tier)}"

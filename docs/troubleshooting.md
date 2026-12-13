@@ -62,7 +62,7 @@ GROUP BY error_code;
 
 **Fix:**
 ```bash
-pip install ruff mypy pytest pytest-json-report bandit
+pip install ruff mypy pytest bandit
 # For trivy: https://aquasecurity.github.io/trivy/latest/getting-started/installation/
 # For tsc: npm install -g typescript
 ```

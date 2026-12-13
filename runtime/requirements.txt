@@ -11,7 +11,6 @@ python-dotenv==1.0.0
 
 # Tools the validation pipeline runs on generated code
 pytest==8.2.0
-pytest-json-report==1.5.0
 ruff==0.4.4
 mypy==1.10.0
 bandit==1.7.9
