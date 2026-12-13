@@ -1,7 +1,7 @@
 """RuntimeOS memory operations — write and recall with confidence scoring."""
 import json
 import logging
-from runtime.db import get_conn
+from runtime.db import get_conn, is_demo_mode
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,11 @@ async def embed(text: str) -> list[float]:
 
 async def recall(project_id: str, query: str, match_count: int = 5,
                  min_similarity: float = 0.70) -> list[dict]:
-    """Ranked recall: similarity × confidence × freshness."""
+    """Ranked recall: similarity × confidence × freshness.
+    Demo mode: keyword overlap × confidence, no embeddings."""
+    if is_demo_mode():
+        from runtime import demo_db
+        return demo_db.recall(project_id, query, match_count)
     embedding = await embed(query)
     vec = to_pgvector(embedding)
     async with get_conn() as conn:
@@ -52,6 +56,10 @@ async def write_decision(project_id: str, title: str, decision: str, rationale: 
                          tier: str = None, environment: str = None, tags: list = None,
                          session_id: str = None, confidence: float = 0.8,
                          evidence_source: str = "reasoning") -> str:
+    if is_demo_mode():
+        from runtime import demo_db
+        return demo_db.write_memory(project_id, "decision", title, f"{decision}. {rationale}",
+                                    tags, confidence, evidence_source)
     embed_text = f"{title} {decision} {rationale}"
     vec = to_pgvector(await embed(embed_text))
     async with get_conn() as conn:
@@ -81,6 +89,10 @@ async def write_operational(
     metric_before: dict = None, metric_after: dict = None,
     tags: list = None
 ) -> str:
+    if is_demo_mode():
+        from runtime import demo_db
+        return demo_db.write_memory(project_id, "operational", f"{category}: {observation[:80]}",
+                                    f"{observation} {impact or ''}".strip(), tags)
     embed_text = f"{category} {observation} {impact or ''}"
     vec = to_pgvector(await embed(embed_text))
     async with get_conn() as conn:
@@ -112,6 +124,8 @@ async def write_observations_from_session(project_id: str, session_id: str) -> i
     Detects: repeated failures, timeouts, cost spikes, security blind spots.
     Returns: number of observations written.
     """
+    if is_demo_mode():
+        return 0  # relies on PostgreSQL analytics; not available in demo mode
     written = 0
     async with get_conn() as conn:
         # Pattern 1: tool failing repeatedly this week

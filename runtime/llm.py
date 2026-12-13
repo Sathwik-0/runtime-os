@@ -141,9 +141,11 @@ async def run_architecture_pass(
         f"{_sanitize_task(task)}|{context.get('environment','')}|{context.get('scaling_assumption','')}".encode()
     ).hexdigest()[:16]
 
-    # Check cache in llm_generation_tracing
+    # Check cache in llm_generation_tracing (PostgreSQL only)
     try:
-        from runtime.db import get_conn as _get_conn
+        from runtime.db import get_conn as _get_conn, is_demo_mode
+        if is_demo_mode():
+            raise LookupError("no generation tracing in demo mode")
         async with _get_conn() as _conn:
             cached = await _conn.fetchrow(
                 """SELECT g.fn_name FROM llm_generation_tracing g

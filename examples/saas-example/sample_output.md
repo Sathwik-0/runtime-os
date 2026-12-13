@@ -1,5 +1,7 @@
 # Sample Output — SaaS API (T2 PRODUCT)
 
+> **Note:** this is not a recorded run of the current pipeline. It shows the shape of the output; the cost, duration and tool results are illustrative.
+
 **Task:** Build a REST API for a multi-tenant SaaS app with JWT auth and team invitations.
 **Tier:** T2 | **Mode:** PRODUCT | **Environment:** startup | **Cost:** $0.04 | **Duration:** 47s
 

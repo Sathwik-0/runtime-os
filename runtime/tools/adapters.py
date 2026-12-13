@@ -5,6 +5,9 @@ Each adapter: typed input, structured JSON output, hard timeout, sandbox.
 import asyncio
 import json
 import os
+import re
+import shutil
+import sys
 import time
 import logging
 from dataclasses import dataclass
@@ -55,6 +58,15 @@ class ToolResult:
                 f"({self.duration_ms}ms) — {json.dumps(self.structured_output)[:500]}")
 
 
+def resolve_binary(name: str) -> str:
+    """Find a tool on PATH, or next to the running interpreter (an unactivated venv)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    beside = os.path.join(os.path.dirname(sys.executable), name)
+    return beside if os.path.exists(beside) else name
+
+
 def get_trust(tool_name: str) -> ToolTrust:
     return TOOL_TRUST.get(tool_name, ToolTrust.UNTRUSTED_EXTERNAL)
 
@@ -76,6 +88,7 @@ class ToolAdapter:
     async def run(self, action: str, working_dir: str, args: dict[str, Any],
                   session_id: str | None = None, project_id: str = "unknown") -> ToolResult:
         cmd = self.build_cmd(action, args)
+        cmd = [resolve_binary(cmd[0]), *cmd[1:]]
         t_start = time.time()
         timed_out = False
         try:
@@ -113,7 +126,12 @@ class ToolAdapter:
         )
         # Log to DB
         try:
-            from runtime.db import get_conn
+            from runtime.db import get_conn, is_demo_mode
+            if is_demo_mode():
+                from runtime import demo_db
+                demo_db.log_tool_result(session_id, project_id, self.name, action, working_dir,
+                                        exit_code, structured, passed, duration_ms, timed_out)
+                return result
             async with get_conn() as conn:
                 await conn.execute(
                     """INSERT INTO tool_execution_log
@@ -155,7 +173,7 @@ class RuffAdapter(ToolAdapter):
 class MypyAdapter(ToolAdapter):
     name = "mypy"; category = "lint"; timeout_secs = 60
     def build_cmd(self, action, args):
-        return ["mypy", args.get("path", "."), "--no-error-summary"]
+        return ["mypy", args.get("path", "."), "--no-error-summary", "--ignore-missing-imports"]
     def parse_output(self, exit_code, stdout, stderr, action):
         errors = [l for l in (stdout+stderr).splitlines() if "error:" in l.lower()]
         return {"error_count": len(errors), "errors": errors[:10], "passed": exit_code == 0}
@@ -164,17 +182,17 @@ class MypyAdapter(ToolAdapter):
 class PytestAdapter(ToolAdapter):
     name = "pytest"; category = "test"; timeout_secs = 120
     def build_cmd(self, action, args):
-        return ["python", "-m", "pytest", "--json-report",
-                "--json-report-file=/tmp/pytest-report.json", "-q",
+        # Same interpreter as the runtime; -p no:cacheprovider keeps the workspace clean.
+        return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                 args.get("path", ".")]
     def parse_output(self, exit_code, stdout, stderr, action):
-        try:
-            r = json.load(open("/tmp/pytest-report.json"))
-            return {"passed": r["summary"].get("passed",0), "failed": r["summary"].get("failed",0),
-                    "all_passed": exit_code == 0,
-                    "failures": [{"nodeid": t["nodeid"]} for t in r.get("tests",[]) if t["outcome"]=="failed"][:5]}
-        except Exception:
-            return {"exit_code": exit_code, "summary": stdout[:300], "all_passed": exit_code == 0}
+        counts = {k: int(n) for n, k in re.findall(r"(\d+) (passed|failed|errors?)", stdout)}
+        return {"passed": counts.get("passed", 0),
+                "failed": counts.get("failed", 0) + counts.get("error", 0) + counts.get("errors", 0),
+                "all_passed": exit_code == 0,
+                "no_tests": exit_code == 5,   # pytest exit code 5: nothing collected
+                "failures": [l.split(" - ")[0] for l in stdout.splitlines()
+                             if l.startswith(("FAILED ", "ERROR "))][:5]}
 
 
 class TrivyAdapter(ToolAdapter):

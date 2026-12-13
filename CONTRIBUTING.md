@@ -20,7 +20,7 @@ git clone https://github.com/Sathwik-0/runtime-os.git
 cd runtime-os
 pip install -r runtime/requirements.txt
 pip install -r tests/requirements-dev.txt
-cp templates/env.example .env
+cp .env.example .env
 # Fill in test credentials
 ```
 

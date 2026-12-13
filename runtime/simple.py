@@ -74,9 +74,9 @@ async def _run_task_async(
     project_id: str, task: str, tier: str, mode: str,
     shared_context: dict, timeout_secs: int, verbose: bool
 ) -> dict:
-    from runtime.db import init_pool, close_pool, get_conn
+    from runtime.db import init_pool, close_pool
     from runtime.models import TaskPayload, SharedContext
-    from runtime.session import create_session
+    from runtime.session import create_session, get_session_summary
     from runtime.state_machine import run as run_state_machine
 
     await init_pool()
@@ -116,14 +116,7 @@ async def _run_task_async(
             }
 
         # Fetch result
-        async with get_conn() as conn:
-            row = await conn.fetchrow(
-                """SELECT status, output_sections, total_llm_cost_usd,
-                          total_duration_ms, validation_passed, tool_pass_rate,
-                          reconciliation_notes
-                   FROM orchestration_sessions WHERE id=$1""",
-                session_id
-            )
+        row = await get_session_summary(session_id)
 
         if verbose:
             print(f"[RuntimeOS] Complete: {row['status']} | "
@@ -165,16 +158,11 @@ def get_result(session_id: str) -> dict:
 
 
 async def _get_result_async(session_id: str) -> dict:
-    from runtime.db import init_pool, close_pool, get_conn
+    from runtime.db import init_pool, close_pool
+    from runtime.session import get_session_summary
     await init_pool()
     try:
-        async with get_conn() as conn:
-            row = await conn.fetchrow(
-                """SELECT status, output_sections, total_llm_cost_usd,
-                          total_duration_ms, validation_passed, tool_pass_rate
-                   FROM orchestration_sessions WHERE id=$1""",
-                session_id
-            )
+        row = await get_session_summary(session_id)
         if not row:
             return {"status": "not_found", "session_id": session_id}
         return {

@@ -1,21 +1,19 @@
-# RuntimeOS Python Dependencies
+# RuntimeOS Python dependencies (tested on Python 3.12).
+# Exact resolved versions for reproducible installs: requirements.lock
 asyncpg==0.29.0
 anyio==4.4.0
 openai==1.30.0
 anthropic==0.28.0
+# openai 1.30 / anthropic 0.28 pass `proxies=` to httpx, which httpx 0.28 removed
+httpx>=0.23,<0.28
 pydantic==2.7.0
 python-dotenv==1.0.0
 
-# Tool execution
+# Tools the validation pipeline runs on generated code
 pytest==8.2.0
-pytest-json-report==1.5.0
-pytest-cov==5.0.0
 ruff==0.4.4
 mypy==1.10.0
 bandit==1.7.9
-
-# AI evaluation
-deepeval==0.21.0
 
 # Optional: for trio backend
 # anyio[trio]

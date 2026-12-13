@@ -76,3 +76,53 @@ BEGIN
     VALUES(p_session_id,p_project_id,p_trace_id,p_fn_name,'anthropic','chat',p_model,p_input_tokens,p_output_tokens,p_finish_reason,p_duration_ms,p_cost_usd,p_error_code,p_error_message) RETURNING id INTO v_id;
     RETURN v_id;
 END;$$;
+
+-- ── TASK DISPATCH (called by the TypeScript SDK via /rest/v1/rpc/dispatch_task) ──
+-- Parameter names match the SDK's TaskPayload keys, which PostgREST maps by name.
+CREATE OR REPLACE FUNCTION dispatch_task(
+    project_id     TEXT,
+    task           TEXT,
+    tier           TEXT  DEFAULT 'T2',
+    mode           TEXT  DEFAULT 'PRODUCT',
+    shared_context JSONB DEFAULT '{}'::jsonb
+)
+RETURNS BIGINT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+DECLARE v_msg_id BIGINT;
+BEGIN
+    IF dispatch_task.project_id IS NULL OR length(trim(dispatch_task.project_id)) = 0 THEN
+        RAISE EXCEPTION 'project_id is required';
+    END IF;
+    IF dispatch_task.task IS NULL OR length(trim(dispatch_task.task)) = 0 THEN
+        RAISE EXCEPTION 'task is required';
+    END IF;
+    IF dispatch_task.tier NOT IN ('T0','T1','T2','T3','T4') THEN
+        RAISE EXCEPTION 'invalid tier: %', dispatch_task.tier;
+    END IF;
+    IF dispatch_task.mode NOT IN ('FAST','PRODUCT','AI_SYSTEMS','INFRA','AUDIT') THEN
+        RAISE EXCEPTION 'invalid mode: %', dispatch_task.mode;
+    END IF;
+    SELECT * INTO v_msg_id FROM pgmq.send('task_queue', jsonb_build_object(
+        'project_id',     dispatch_task.project_id,
+        'task',           dispatch_task.task,
+        'tier',           dispatch_task.tier,
+        'mode',           dispatch_task.mode,
+        'shared_context', COALESCE(dispatch_task.shared_context, '{}'::jsonb)
+    ));
+    RETURN v_msg_id;
+END;$$;
+
+-- Only the service role may enqueue work (the SDK is meant to run server-side
+-- with the service key). anon/authenticated exist on Supabase, not plain Postgres.
+REVOKE ALL ON FUNCTION dispatch_task(TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON FUNCTION dispatch_task(TEXT, TEXT, TEXT, TEXT, JSONB) FROM anon;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON FUNCTION dispatch_task(TEXT, TEXT, TEXT, TEXT, JSONB) FROM authenticated;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        GRANT EXECUTE ON FUNCTION dispatch_task(TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
+    END IF;
+END$$;

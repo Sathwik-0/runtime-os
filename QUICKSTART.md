@@ -1,138 +1,146 @@
-# AI Engineering Runtime — Quickstart
+# RuntimeOS — Quickstart
 
-Get from zero to a running session in 5 steps.
+Two ways to run RuntimeOS:
+
+- **Demo mode** — SQLite, no database to set up. Tasks run inline from Python.
+- **Full mode** — Supabase (PostgreSQL + pgvector + pgmq) and a queue worker.
+
+Both need **Python 3.12** (3.13 isn't supported yet: the pinned asyncpg and
+pydantic don't build on it) and an Anthropic API key.
 
 ---
 
-
-## Zero-Config Demo Mode
-
-Don't have Supabase yet? Try demo mode first — runs with SQLite, no cloud DB needed.
+## 1. Install
 
 ```bash
 git clone https://github.com/Sathwik-0/runtime-os.git
 cd runtime-os
-pip install -r runtime/requirements.txt
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.lock        # exact versions; runtime/requirements.txt has the ranges
 cp .env.example .env
-# Only ANTHROPIC_API_KEY required for demo mode
+```
 
-RUNTIME_MODE=demo python -c "
+`requirements.lock` includes ruff, mypy and pytest, which the validation pass
+runs on generated code. [trivy](https://trivy.dev) is optional; without it the
+security scan is recorded as skipped.
+
+---
+
+## 2a. Demo mode (no database)
+
+Set in `.env`:
+
+```bash
+ANTHROPIC_API_KEY=your-key
+RUNTIME_MODE=demo
+```
+
+Run a task inline:
+
+```bash
+python -c "
 from runtime.simple import run_task
 result = run_task(
     project_id='demo',
     task='Write a Python function that validates email addresses',
-    tier='T0',
-    verbose=True
+    tier='T1',
+    verbose=True,
 )
-print('Status:', result['status'])
+print(result)
 "
 ```
 
-Demo mode uses SQLite instead of Supabase. Memory is in-process (not persisted between runs).
-Perfect for evaluating RuntimeOS before setting up cloud infrastructure.
+`run_task` returns `status`, `session_id`, `output_sections`, `cost_usd`,
+`duration_ms`, `validation_passed` and `tool_pass_rate`. The generated files
+are in `$WORKING_DIR/<session_id>` (default `/tmp/workspace`), and everything
+else is in the SQLite file at `DEMO_DB_PATH` (default `/tmp/runtime-os-demo.db`).
+
+Demo mode differences:
+
+- Memory recall uses keyword overlap instead of embeddings, so no OpenAI key is needed.
+- There's no queue: `python -m runtime.main` exits in demo mode. Use `run_task`.
+- The analytics views and auto-observations are PostgreSQL-only.
 
 ---
 
-## PREREQUISITES
+## 2b. Full mode (Supabase + worker)
 
-- Python 3.12+
-- Supabase project (free tier works — this is the `claude skill` project)
-- Anthropic API key
-- OpenAI API key (for embeddings)
-- Docker (for tool execution sandbox)
-
----
-
-## STEP 1 — Clone and install
-
-```bash
-git clone <your-repo>/ai-engineering-orchestrator
-cd ai-engineering-orchestrator
-pip install -r requirements.txt
-```
-
----
-
-## STEP 2 — Configure environment
-
-```bash
-cp .env.example .env
-```
+### Configure
 
 Fill in `.env`:
 
 ```bash
-SUPABASE_URL=https://<your-project-ref>.supabase.co
-SUPABASE_SERVICE_KEY=<service-role-key>          # Settings → API → service_role
-DATABASE_URL=postgresql://postgres:<password>@db.<ref>.supabase.co:5432/postgres
-ANTHROPIC_API_KEY=<your-key>
-OPENAI_API_KEY=<your-key>                        # used for embeddings only
-WORKING_DIR=/tmp/workspace                        # where generated code is written
-WORKER_CONCURRENCY=2                              # start low, scale up
-LOG_LEVEL=INFO
+ANTHROPIC_API_KEY=your-key
+OPENAI_API_KEY=your-key                 # embeddings for memory recall
+SUPABASE_URL=https://your-project-ref.supabase.co
+SUPABASE_SERVICE_KEY=your-service-role-key
+DATABASE_URL=postgresql://postgres:your-db-password@db.your-project-ref.supabase.co:5432/postgres
+WORKING_DIR=/tmp/workspace
+WORKER_CONCURRENCY=2
 ```
 
----
+Leave `RUNTIME_MODE` empty.
 
-## STEP 3 — Verify Supabase schema
+### Apply the schema
 
-The schema is already deployed (18 migrations). Confirm:
+`schema.sql` enables the `vector`, `pgmq` and `pg_cron` extensions. If your
+database refuses `CREATE EXTENSION`, enable them in Supabase under
+Database → Extensions first. Then, from the repo root:
 
 ```bash
-psql $DATABASE_URL -c "SELECT version FROM supabase_migrations.schema_migrations ORDER BY version;"
+psql "$DATABASE_URL" -f supabase/run_all.sql
+bash scripts/db-check.sh
 ```
 
-Should show 18 rows. If not, apply migrations from `migrations/` in order.
-
-Quick health check:
+`run_all.sql` applies `schema.sql`, `memory.sql`, `telemetry.sql`,
+`policies.sql`, `functions.sql`, `seed.sql` and `analytics.sql` in order.
+Check the seed data:
 
 ```sql
-SELECT COUNT(*) FROM tool_registry;        -- should be 13
-SELECT COUNT(*) FROM module_registry;      -- should be 6
-SELECT COUNT(*) FROM tool_routing_rules;   -- should be 9
+SELECT COUNT(*) FROM tool_registry;        -- 13
+SELECT COUNT(*) FROM tool_routing_rules;   -- 9
 ```
 
----
-
-## STEP 4 — Start the worker
+### Start the worker
 
 ```bash
-python -m orchestrator.main
+python -m runtime.main
 ```
 
-You should see:
-```json
-{"ts":"...","lvl":"INFO","msg":"...","event":"worker_start","concurrency":2}
+You should see a `runtime_start` log line with the version and concurrency.
+The worker polls `task_queue` every 2 seconds.
+
+### Send a task
+
+From Python:
+
+```python
+import asyncio
+from runtime.db import init_pool, close_pool
+from runtime.queue import send_task
+
+async def main():
+    await init_pool()
+    await send_task("my-first-project", "Build a FastAPI /health endpoint", tier="T1")
+    await close_pool()
+
+asyncio.run(main())
 ```
 
-Worker is now polling `task_queue` every 2 seconds.
-
----
-
-## STEP 5 — Send your first task
-
-In a second terminal:
+Or with SQL / the smoke test:
 
 ```bash
-psql $DATABASE_URL -c "
-SELECT pgmq.send('task_queue', '{
-    \"project_id\": \"my-first-project\",
-    \"task\": \"Build a FastAPI health check endpoint with a /health route\",
-    \"tier\": \"T1\",
-    \"mode\": \"PRODUCT\",
-    \"shared_context\": {
-        \"environment\": \"startup\",
-        \"scaling_assumption\": \"<10k\"
-    }
-}'::jsonb);"
+bash scripts/smoke-test.sh
 ```
 
-Watch the worker terminal — you'll see state transitions logged as structured JSON.
+Or from TypeScript with the SDK in `sdk/` (it calls the `dispatch_task`
+function from `supabase/functions.sql`, using the service role key).
 
 Check the result:
 
 ```sql
-SELECT task_summary, tier, mode, status, completed_at
+SELECT task_summary, tier, status, validation_passed, tool_pass_rate,
+       total_llm_cost_usd, completed_at
 FROM orchestration_sessions
 ORDER BY created_at DESC
 LIMIT 1;
@@ -140,100 +148,81 @@ LIMIT 1;
 
 ---
 
-## WHAT HAPPENS NEXT
+## What happens to a task
 
-The worker drives the task through the 11-step state machine:
+The state machine (`runtime/state_machine.py`) runs these states, skipping
+some by tier:
 
 ```
-[1] TASK_CLASSIFICATION → T1, PRODUCT mode
-[2] SHARED_CONTEXT_LOCK → recalls prior memory for project
-[3] CONSTRAINT_DETECTION → no compliance flags
-[4] MODE_SELECTION → PRODUCT
-[5] EXPERT_ACTIVATION → Principal Architect
-[6] ARCHITECTURE_PASS → LLM produces architecture (Sonnet)
-[7] IMPLEMENTATION_PASS → LLM produces code + plan_tasks (Sonnet)
-[8] VALIDATION_PASS → ruff + mypy run (T1 = lint only)
-[9] DEPLOYMENT_PASS → checks Dockerfile + env vars
-[11] FINAL_OUTPUT → sections: implementation, setup, tradeoffs
+[1]  TASK_CLASSIFICATION
+[2]  SHARED_CONTEXT_LOCK   recall project memory (T2+)
+[3]  CONSTRAINT_DETECTION  compliance scope other than none/internal-only → escalate
+[4]  MODE_SELECTION
+[5]  EXPERT_ACTIVATION     T3+: forced memory recall for named libraries/versions
+[6]  ARCHITECTURE_PASS     LLM (T2+); decision written to memory
+[7]  IMPLEMENTATION_PASS   LLM writes files, tests and verification commands
+[8]  VALIDATION_PASS       files saved to $WORKING_DIR/<session_id>; tools run on them
+[9]  DEPLOYMENT_PASS       Dockerfile, health check, documented env vars (T2+)
+[10] AUDIT_PASS            security scan + summary of blocking failures (T4 or AUDIT mode)
+[11] FINAL_OUTPUT
 ```
 
-T1 skips security scan, schema validation, AI eval, and governance.
-Use `tier: T2` for a full production API with all validation stages.
+Tools run in state 8:
+
+| Tier | Tools | Also checked |
+|------|-------|--------------|
+| T0 | none (files are still saved) | — |
+| T1 | ruff, mypy | — |
+| T2–T4 | ruff, mypy, pytest, trivy | TDD (every module has a test), deploy readiness |
+
+A failing check sets `validation_passed = false` on the session; the session
+still completes so you can inspect the output. A tool that isn't installed is
+recorded as skipped and doesn't count either way.
+
+**Escalation:** if state 3 finds a compliance scope that needs a human (for
+example `hipaa`), the session is marked `escalated`, a row goes to
+`orchestration_escalations` and a message to `escalation_queue`. No LLM calls
+are made.
 
 ---
 
-## TIER REFERENCE
+## Troubleshooting
 
-| Tier | Use for | Validation | Modules loaded |
-|------|---------|-----------|----------------|
-| T0 | Single function, no deploy | None | None |
-| T1 | Small feature, local only | Lint + typecheck | None |
-| T2 | Production API, deployed | Lint + test + security + deploy check | product / infra |
-| T3 | AI system, platform | Full pipeline + AI eval | ai-systems + memory |
-| T4 | Enterprise, regulated | Full + governance + audit | All |
+**Worker exits immediately:** check `DATABASE_URL`; asyncpg fails fast on bad
+credentials. In demo mode the worker always exits; use `run_task`.
 
----
+**`pip install` fails on Python 3.13:** use Python 3.12.
 
-## TROUBLESHOOTING
+**Task stuck in queue:** a task that takes longer than `TASK_VISIBILITY_SECS`
+(default 300) reappears. Stuck tasks:
+`SELECT * FROM task_retry_state WHERE promoted_to_dlq = false;`
 
-**Worker exits immediately:**
-Check `DATABASE_URL` — asyncpg will fail fast on bad credentials.
+**LLM calls failing:** check `ANTHROPIC_API_KEY`. Common error codes in the
+logs: `rate_limit`, `context_length`, `auth_error`.
 
-**Task stuck in queue:**
-Check visibility timeout: `TASK_VISIBILITY_SECS=300`. If a task takes >300s it reappears.
-View stuck tasks: `SELECT * FROM task_retry_state WHERE promoted_to_dlq = false;`
+**A tool shows as skipped:** it isn't on `PATH` (or next to the Python
+interpreter). `pip install ruff mypy pytest`; install trivy separately.
 
-**LLM calls failing:**
-Check `ANTHROPIC_API_KEY`. Error codes logged to `llm_generation_tracing.error_code`.
-Common: `rate_limit` (back off), `context_length` (reduce task detail), `auth_error` (bad key).
-
-**Tool not found:**
-Tools (ruff, mypy, pytest, trivy) must be installed in the container.
-For local dev: `pip install ruff mypy pytest pytest-json-report bandit`
-
-**Memory recall empty:**
-First run has no memory — that's correct. Memory builds as sessions complete.
-Check: `SELECT COUNT(*) FROM memory_decisions WHERE project_id = 'my-first-project';`
+**Memory recall is empty:** expected on the first run. Memory builds as T2+
+sessions complete.
 
 ---
 
-## OPERATIONAL INTELLIGENCE
-
-Once you have sessions running, query the analytics views:
+## Analytics (full mode)
 
 ```sql
--- System health at a glance
 SELECT * FROM v_session_summary;
-
--- What's failing and why
 SELECT * FROM v_failure_patterns LIMIT 20;
-
--- Cost trend this week
-SELECT * FROM v_cost_by_day
-WHERE project_id = 'my-first-project'
-  AND day > now() - INTERVAL '7 days';
-
--- Which tools are unreliable
-SELECT tool_name, pass_rate_pct, failed, timed_out
-FROM v_tool_reliability
-ORDER BY pass_rate_pct ASC LIMIT 10;
-
--- Escalations happening repeatedly
-SELECT reason, recurrence_count
-FROM v_escalation_patterns
-WHERE recurrence_count > 1;
-
--- Memory quality over time
-SELECT avg_confidence, tool_confirmed, reasoning_only
-FROM v_memory_quality
-WHERE project_id = 'my-first-project';
+SELECT * FROM v_cost_by_day WHERE project_id = 'my-first-project';
+SELECT tool_name, pass_rate_pct FROM v_tool_reliability ORDER BY pass_rate_pct;
+SELECT reason, recurrence_count FROM v_escalation_patterns WHERE recurrence_count > 1;
 ```
 
 ---
 
-## NEXT STEPS
+## Next steps
 
-- Read `modules/memory.md` — how memory recall improves over time
-- Read `modules/tools.md` — configure tool trust levels and routing
-- Read `modules/validation.md` — tune validation pipeline for your stack
-- Read `modules/debugging.md` — 4-phase debug process when things fail
+- `runtime/modules/memory.md` — how memory recall works
+- `runtime/modules/tools.md` — tool trust levels
+- `runtime/modules/validation.md` — the validation design
+- `docs/` — architecture, deployment, security and telemetry

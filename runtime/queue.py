@@ -1,9 +1,7 @@
 """RuntimeOS pgmq queue operations."""
-import asyncpg
-import os
 import json
 import logging
-from runtime.db import get_conn
+from runtime.db import get_conn, is_demo_mode
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +53,36 @@ async def send_to_dlq(msg_id: int, payload: dict, reason: str):
         await conn.execute("SELECT pgmq.send('dlq', $1::jsonb)", json.dumps(payload_copy))
         await conn.execute("SELECT pgmq.delete('task_queue', $1)", msg_id)
     logger.error(json.dumps({"event": "task_dlq", "msg_id": msg_id, "reason": reason}))
+
+
+async def send_to_escalation(session_id: str, project_id: str, reason: str,
+                             context: dict | None = None) -> None:
+    """Hand a session to a human: record the escalation, mark the session
+    'escalated' and push it to escalation_queue for whoever reviews them."""
+    context = context or {}
+    if is_demo_mode():
+        from runtime import demo_db
+        demo_db.escalate(session_id, reason, context)
+        logger.warning(json.dumps({"event": "session_escalated", "session_id": session_id,
+                                   "reason": reason}))
+        return
+    payload = {"session_id": session_id, "project_id": project_id,
+               "reason": reason, "context": context}
+    async with get_conn() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """INSERT INTO orchestration_escalations (session_id, reason, context)
+                   VALUES ($1::uuid, $2, $3::jsonb)""",
+                session_id, reason, json.dumps(context)
+            )
+            await conn.execute(
+                """UPDATE orchestration_sessions SET status='escalated', updated_at=now()
+                   WHERE id=$1::uuid""",
+                session_id
+            )
+            await conn.execute("SELECT pgmq.send('escalation_queue', $1::jsonb)", json.dumps(payload))
+    logger.warning(json.dumps({"event": "session_escalated", "session_id": session_id,
+                               "reason": reason}))
 
 
 async def send_task(project_id: str, task: str, tier: str = "T2", mode: str = "PRODUCT", shared_context: dict = None):

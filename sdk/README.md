@@ -18,8 +18,9 @@ const client = new RuntimeOSClient({
   supabaseKey: process.env.SUPABASE_SERVICE_KEY!,
 });
 
-// Dispatch a task
-await client.dispatch({
+// Dispatch a task (needs the dispatch_task function from supabase/functions.sql
+// and the service role key; returns the pgmq message id)
+const { msg_id } = await client.dispatch({
   project_id: 'my-project',
   task: 'Build a FastAPI auth service with JWT',
   tier: 'T2',

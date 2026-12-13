@@ -6,6 +6,26 @@ Format: [Semantic Versioning](https://semver.org/) — `MAJOR.MINOR.PATCH`
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- Every task crashed at start: `state_machine` imported `send_to_escalation`, which
+  didn't exist. It now records the escalation, marks the session `escalated` and
+  pushes to `escalation_queue`.
+- pytest crashed before collecting tests because of the unused `deepeval` pin.
+- Demo mode now uses SQLite for everything `runtime.simple.run_task` touches.
+- The TypeScript SDK's `dispatch()` called a `dispatch_task` SQL function that
+  didn't exist; it's now in `supabase/functions.sql`.
+
+### Changed
+- Validation, deployment and audit passes (states 8–10) now save generated code
+  and run ruff, mypy, pytest and trivy on it, and store the results on the session.
+- README and QUICKSTART describe the code as it is; the unrecorded demo output was removed.
+
+### Added
+- End-to-end pipeline tests, `.gitignore`, `.dockerignore`, root `.env.example`,
+  `requirements.lock` and a GitHub Actions workflow running pytest on Python 3.12.
+
 ## [11.0.0] — 2026-07-12
 
 ### Added (ECC-derived improvements)

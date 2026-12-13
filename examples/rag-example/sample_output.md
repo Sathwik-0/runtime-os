@@ -1,5 +1,7 @@
 # Sample Output — RAG Pipeline (T3 AI_SYSTEMS)
 
+> **Note:** this is not a recorded run of the current pipeline. It shows the shape of the output; the cost, duration and tool results are illustrative.
+
 **Task:** RAG pipeline over PDFs. Chunk with overlap, pgvector, reranking, citations.
 **Tier:** T3 | **Mode:** AI_SYSTEMS | **Cost:** $0.18 | **Duration:** 89s
 
