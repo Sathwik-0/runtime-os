@@ -6,11 +6,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-11.0.0-blue.svg)](CHANGELOG.md)
-[![Python](https://img.shields.io/badge/python-3.12+-green.svg)](https://python.org)
+[![Python](https://img.shields.io/badge/python-3.12-green.svg)](https://python.org)
+[![tests](https://github.com/Sathwik-0/runtime-os/actions/workflows/tests.yml/badge.svg)](https://github.com/Sathwik-0/runtime-os/actions/workflows/tests.yml)
 [![Supabase](https://img.shields.io/badge/database-Supabase-3ECF8E.svg)](https://supabase.com)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-[Quickstart](#quickstart) · [**See real output →**](examples/saas-example/sample_output.md) · [Docs](docs/) · [Examples](examples/)
+[Quickstart](#quickstart) · [See example output](examples/saas-example/sample_output.md) · [Docs](docs/) · [Examples](examples/)
 
 </div>
 
@@ -25,21 +26,19 @@ LLM:  Code with no tests, no Dockerfile, hardcoded secrets,
       different structure every time, no deployment config
 ```
 
-**With RuntimeOS:**
+**With RuntimeOS**, a task like `dispatch("Build a SaaS API with JWT auth", tier="T2")` goes through an 11-step pipeline:
+
 ```
-You: dispatch("Build a SaaS API with JWT auth", tier="T2")
-
-RuntimeOS executes 11-step pipeline:
-  ✓ Architecture   → FastAPI + PostgreSQL, tenant isolation documented
-  ✓ Implementation → TDD enforced, 14 files, verification commands per task
-  ✓ Validation     → ruff ✅ mypy ✅ pytest 14/14 ✅ trivy 0 critical ✅
-  ✓ Deployment     → Dockerfile, .env.example, /health endpoint verified
-  ✓ Memory         → decision stored, recalled on next similar project
-
-  Cost: $0.04 | Duration: 47s | Validation: passed
+  Architecture   → LLM decision with alternatives, tradeoffs and weakest assumption
+  Implementation → LLM writes files, tests and per-task verification commands
+  Validation     → generated code is saved and checked with ruff, mypy, pytest, trivy
+  Deployment     → checks for a Dockerfile, a health check and documented env vars
+  Memory         → the architecture decision is stored for similar future tasks
 ```
 
-**[→ See the full output with real code](examples/saas-example/sample_output.md)**
+Each check's result is stored on the session (`validation_passed`, `tool_pass_rate`),
+along with token usage and cost. See [example output](examples/saas-example/sample_output.md)
+for the shape of a T2 result (illustrative, not a recorded run).
 
 ---
 
@@ -83,8 +82,8 @@ User: "Build me a SaaS API"
 RuntimeOS: [T2 PRODUCT mode]
   ✓ Architecture pass — documented with tradeoffs
   ✓ Implementation — TDD, exact file paths, verification commands
-  ✓ Validation — ruff + mypy + pytest + trivy ran and passed
-  ✓ Deployment — Dockerfile, .env.example, health endpoint verified
+  ✓ Validation — ruff + mypy + pytest + trivy run on the generated code
+  ✓ Deployment — checks for Dockerfile, .env.example, health endpoint
   ✓ Memory — decision written with confidence score for future recall
 ```
 
@@ -96,7 +95,7 @@ RuntimeOS is a **modular AI engineering runtime** built around a structured exec
 
 - **SKILL.md** — the core orchestration engine defining tiers, modes, state machine, and execution rules
 - **Runtime modules** — 11 specialized modules: orchestration, memory, validation, tools, contracts, debugging, environments, AI systems, infrastructure, product, audit
-- **Supabase backend** — 20 migrations, persistent memory with pgvector semantic search, execution telemetry, analytics views
+- **Supabase backend** — SQL schema in `supabase/`, persistent memory with pgvector semantic search, execution telemetry, analytics views
 - **Python orchestrator** — async worker that drives tasks through the 11-step state machine
 - **TypeScript SDK** — client library for integrating RuntimeOS into your applications
 
@@ -144,24 +143,42 @@ It is **not** a chatbot wrapper, a prompt collection, or a roleplay system. It i
 
 ## Quickstart
 
-### 30-Second Install
+### Try it without a database (demo mode)
+
+Needs Python 3.12 and an Anthropic API key. Demo mode stores everything in SQLite.
 
 ```bash
 git clone https://github.com/Sathwik-0/runtime-os.git
 cd runtime-os
-cp .env.example .env
-# Fill in ANTHROPIC_API_KEY, DATABASE_URL, OPENAI_API_KEY
-pip install -r runtime/requirements.txt
-python -m runtime.main
+pip install -r requirements.lock
+export ANTHROPIC_API_KEY=your-key
+RUNTIME_MODE=demo python -c "
+from runtime.simple import run_task
+print(run_task('demo', 'Write a Python function that validates email addresses', tier='T1'))
+"
 ```
 
-Then send your first task:
+### Full setup (Supabase + queue worker)
 
 ```bash
-bash scripts/smoke-test.sh
+cp .env.example .env            # fill in ANTHROPIC_API_KEY, OPENAI_API_KEY, DATABASE_URL
+psql "$DATABASE_URL" -f supabase/run_all.sql
+python -m runtime.main          # starts the queue worker
+bash scripts/smoke-test.sh      # sends a test task
 ```
 
-→ See [QUICKSTART.md](QUICKSTART.md) for the full 5-step walkthrough.
+→ See [QUICKSTART.md](QUICKSTART.md) for the full walkthrough.
+
+### Run the tests
+
+```bash
+pip install -r requirements.lock
+pytest
+```
+
+The end-to-end tests run tasks through every state in demo mode with the LLM calls
+mocked, so they need no database or API keys. Tests that need a live database skip
+unless `DATABASE_URL` is set.
 
 ---
 
@@ -185,16 +202,17 @@ prior = await memory.recall("my-saas", "database vector search")
 
 ### ✅ Executable Validation
 ```python
-# Tools actually run — not just reasoned about
-tool_results = await run_tool_sequence(
-    tier="T2", mode="PRODUCT", stack="python",
-    working_dir="/tmp/workspace", session_id=sid, project_id="my-saas"
-)
-# → ruff check: PASSED (0 violations)
-# → mypy: PASSED (0 type errors)
-# → pytest: PASSED (12/12 tests)
-# → trivy: PASSED (0 critical CVEs)
+# State 8 saves the generated files and runs real tools on them
+from runtime import validation
+
+workdir = validation.workspace_for(session_id)          # $WORKING_DIR/<session_id>
+validation.write_generated_files(implementation["files"], workdir)
+checks = await validation.run_tool_checks("T2", str(workdir), session_id, "my-saas")
+print(validation.summarize(checks))
+# e.g. "ruff passed, mypy passed, pytest passed, trivy skipped"
 ```
+
+A tool that isn't installed is recorded as skipped, never as passed.
 
 ### 📊 Full Observability
 ```sql
@@ -221,7 +239,7 @@ Zone 4: User input (defines what to build)
 ## Installation
 
 ### Prerequisites
-- Python 3.12+
+- Python 3.12 (3.13 isn't supported yet: the pinned asyncpg and pydantic don't build on it)
 - Supabase account (free tier works)
 - Anthropic API key
 - OpenAI API key (embeddings only)
@@ -234,14 +252,15 @@ Zone 4: User input (defines what to build)
 git clone https://github.com/Sathwik-0/runtime-os.git
 cd runtime-os
 
-# 2. Install Python dependencies
-pip install -r runtime/requirements.txt
+# 2. Install Python dependencies (exact versions)
+pip install -r requirements.lock
 
 # 3. Configure environment
 cp .env.example .env
 # Edit .env with your credentials
 
-# 4. Verify Supabase schema
+# 4. Apply and verify the Supabase schema
+psql "$DATABASE_URL" -f supabase/run_all.sql
 bash scripts/db-check.sh
 
 # 5. Start worker
@@ -287,7 +306,7 @@ bash scripts/smoke-test.sh
 
 ## Supabase Schema
 
-RuntimeOS uses 20 Supabase migrations covering:
+RuntimeOS's Supabase schema (`supabase/*.sql`, applied in order by `run_all.sql`) covers:
 
 - **Memory tables** — `memory_decisions`, `memory_incidents`, `memory_operational`, `memory_evolution`
 - **Orchestration tables** — `orchestration_sessions`, `orchestration_state_log`, `task_retry_state`
