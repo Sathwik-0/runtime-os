@@ -1,6 +1,6 @@
 {
   "name": "runtime-os",
-  "version": "10.0.0",
+  "version": "11.0.0",
   "description": "AI-native engineering runtime framework",
   "workspaces": ["sdk", "cli"],
   "scripts": {

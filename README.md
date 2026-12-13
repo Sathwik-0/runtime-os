@@ -149,7 +149,7 @@ It is **not** a chatbot wrapper, a prompt collection, or a roleplay system. It i
 ```bash
 git clone https://github.com/Sathwik-0/runtime-os.git
 cd runtime-os
-cp templates/env.example .env
+cp .env.example .env
 # Fill in ANTHROPIC_API_KEY, DATABASE_URL, OPENAI_API_KEY
 pip install -r runtime/requirements.txt
 python -m runtime.main
@@ -238,7 +238,7 @@ cd runtime-os
 pip install -r runtime/requirements.txt
 
 # 3. Configure environment
-cp templates/env.example .env
+cp .env.example .env
 # Edit .env with your credentials
 
 # 4. Verify Supabase schema
