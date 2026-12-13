@@ -76,7 +76,7 @@ async def run(task, session_id: str):
         duration_ms = int((time.time() - t_start) * 1000)
         await advance_state(session_id, state_num, state_name, notes=notes, duration_ms=duration_ms)
 
-    await complete_session(session_id, _output_sections(task.tier))
+    await complete_session(session_id, _output_sections(task.tier), llm_calls)
     logger.info(json.dumps({"event": "session_done", "session_id": session_id}))
 
 

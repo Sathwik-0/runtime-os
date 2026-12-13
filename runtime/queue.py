@@ -1,7 +1,7 @@
 """RuntimeOS pgmq queue operations."""
 import json
 import logging
-from runtime.db import get_conn
+from runtime.db import get_conn, is_demo_mode
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,12 @@ async def send_to_escalation(session_id: str, project_id: str, reason: str,
     """Hand a session to a human: record the escalation, mark the session
     'escalated' and push it to escalation_queue for whoever reviews them."""
     context = context or {}
+    if is_demo_mode():
+        from runtime import demo_db
+        demo_db.escalate(session_id, reason, context)
+        logger.warning(json.dumps({"event": "session_escalated", "session_id": session_id,
+                                   "reason": reason}))
+        return
     payload = {"session_id": session_id, "project_id": project_id,
                "reason": reason, "context": context}
     async with get_conn() as conn:

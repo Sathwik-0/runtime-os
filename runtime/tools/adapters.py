@@ -113,7 +113,12 @@ class ToolAdapter:
         )
         # Log to DB
         try:
-            from runtime.db import get_conn
+            from runtime.db import get_conn, is_demo_mode
+            if is_demo_mode():
+                from runtime import demo_db
+                demo_db.log_tool_result(session_id, project_id, self.name, action, working_dir,
+                                        exit_code, structured, passed, duration_ms, timed_out)
+                return result
             async with get_conn() as conn:
                 await conn.execute(
                     """INSERT INTO tool_execution_log
