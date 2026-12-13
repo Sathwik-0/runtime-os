@@ -57,8 +57,10 @@ export class RuntimeOSClient {
 
   /**
    * Dispatch a task to RuntimeOS for processing.
+   * Calls the dispatch_task SQL function (supabase/functions.sql), which
+   * enqueues the task on pgmq's task_queue. Requires the service role key.
    */
-  async dispatch(payload: TaskPayload): Promise<{ queued: boolean }> {
+  async dispatch(payload: TaskPayload): Promise<{ queued: boolean; msg_id: number }> {
     const response = await fetch(`${this.supabaseUrl}/rest/v1/rpc/dispatch_task`, {
       method: 'POST',
       headers: {
@@ -68,8 +70,12 @@ export class RuntimeOSClient {
       },
       body: JSON.stringify(payload),
     });
-    if (!response.ok) throw new Error(`Dispatch failed: ${response.statusText}`);
-    return { queued: true };
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      throw new Error(`Dispatch failed: ${response.status} ${response.statusText} ${detail}`.trim());
+    }
+    const msgId = (await response.json()) as number;
+    return { queued: true, msg_id: msgId };
   }
 
   /**
