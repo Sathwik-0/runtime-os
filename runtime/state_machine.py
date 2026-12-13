@@ -68,8 +68,9 @@ async def run(task, session_id: str):
         except EscalationRequired as e:
             logger.warning(json.dumps({"event": "escalation", "session_id": session_id,
                                        "state": state_num, "reason": str(e)}))
-            # send_to_escalation would go here
             await advance_state(session_id, state_num, state_name, notes=f"ESCALATED: {e}")
+            await send_to_escalation(session_id, task.project_id, str(e),
+                                     {**e.context, "state": state_num, "state_name": state_name})
             return
 
         duration_ms = int((time.time() - t_start) * 1000)
