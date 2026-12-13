@@ -51,7 +51,7 @@ def fake_llm(monkeypatch):
                 "weakest_assumption": "inputs are ints", "first_failure_point": "type errors"}
 
     async def implementation(task, architecture, context, session_id, project_id, llm_calls):
-        calls.append(("implementation", architecture["decision"]))
+        calls.append(("implementation", architecture.get("decision")))  # T0/T1 skip architecture
         llm_calls.append({"fn_name": "run_implementation_pass", "input_tokens": 200,
                           "output_tokens": 300, "cost_usd_approx": 0.002})
         return {"plan_tasks": [{"name": "add", "verification_command": "pytest",
